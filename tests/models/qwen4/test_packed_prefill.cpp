@@ -230,6 +230,10 @@ public:
 
     void observe_in_flight(std::vector<ExecutionProgress>&) const override {}
 
+    const std::optional<q4::PlePrefetch>& prefetch() const {
+        return std::get<q4::ForwardWork>(work_.operation).prefetch;
+    }
+
     std::vector<q4::CommitRow> committed;
 
 private:
@@ -271,6 +275,10 @@ void mixed_session(const std::shared_ptr<const q4::ModelDefinition>& definition)
     const auto bind = [&](std::uint32_t lane, std::uint32_t count, bool capture = false) {
         models::qwen::PreparedPromptData prompt;
         prompt.token_ids.assign(count, static_cast<TokenId>(lane));
+        if (capture) {
+            std::iota(prompt.token_ids.begin(), prompt.token_ids.end(), 21);
+            prompt.context_cache.opportunities.push_back({.frontier = 3});
+        }
         prompt.token_types.resize(count);
         prompt.positions.resize(3 * count);
         for (std::uint32_t axis = 0; axis < 3; ++axis)
@@ -288,16 +296,29 @@ void mixed_session(const std::shared_ptr<const q4::ModelDefinition>& definition)
         return *progress.sequence;
     };
     const std::array members{bind(0, 2), bind(1, 9), bind(2, 6, true), bind(3, 8)};
-    const q4::ExecutionUnit boundary{members[2], q4::ExecutionUnitKind::Prefill, 6};
-    require(bool(session.reserve_units({&boundary, 1})),
-            "could not reserve the checkpoint-boundary prefill");
-    const auto capture = session.prepare_capture(members[2]);
-    require(capture && capture->reserved, "could not prepare the input capture");
-    require(session.start_prefill(members[2]).has_value(), "could not start the boundary prefill");
-    auto initial = next<q4::PrefillProgress>(session);
-    require(initial.rows[0].capture_ready && !initial.pending,
-            "checkpoint boundary sampled before its capture");
-    session.skip_capture(members[2]);
+    for (const auto frontier : {3U, 6U}) {
+        const q4::ExecutionUnit boundary{members[2], q4::ExecutionUnitKind::Prefill, 3};
+        require(bool(session.reserve_units({&boundary, 1})),
+                "could not reserve the checkpoint-boundary prefill");
+        const auto capture = session.prepare_capture(members[2]);
+        require(capture && capture->reserved && capture->frontier == frontier,
+                "could not prepare the expected capture");
+        require(session.start_prefill(members[2]).has_value(), "could not start boundary prefill");
+        const auto& next_input = executor.prefetch();
+        if (frontier == 3) {
+            require(next_input && next_input->frontier == 3 &&
+                        next_input->raw_tail == std::array<TokenId, 2>{22, 23} &&
+                        next_input->ids == std::vector<TokenId>{24, 25, 26},
+                    "checkpoint lost the next PLE window or its history");
+        } else {
+            require(!next_input, "prefetched beyond the prompt");
+        }
+        auto initial = next<q4::PrefillProgress>(session);
+        require(initial.rows[0].capture_ready && !initial.pending &&
+                    initial.rows[0].processed_prompt_tokens == 3,
+                "PLE lookahead changed checkpoint execution");
+        session.skip_capture(members[2]);
+    }
     require(session.prefill_candidate(members[2]).zero_token_sample, "expected a zero-token hit");
 
     const std::array grants{rt::PrefillGrant{2}, rt::PrefillGrant{3}, rt::PrefillGrant{0},

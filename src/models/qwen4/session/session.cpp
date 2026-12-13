@@ -175,10 +175,16 @@ void SessionImpl::cleanup() noexcept {
 }
 
 std::uint32_t SessionImpl::window_end(const Sequence& s, std::uint32_t begin,
-                                      std::uint32_t end) const {
+                                      std::uint32_t end, WindowUse use) const {
     end = std::min(end, begin + shape.prefill_chunk);
-    if (s.capture && s.next_capture < s.captures.size())
-        end = std::min(end, s.captures[s.next_capture].frontier);
+    if (s.capture && s.next_capture < s.captures.size()) {
+        auto point = s.next_capture;
+        // A checkpoint ends the submitted window. The next immutable PLE input can
+        // be prepared while it runs, without advancing the execution frontier.
+        if (use == WindowUse::PlePrefetch && s.captures[point].frontier == begin)
+            ++point;
+        if (point < s.captures.size()) end = std::min(end, s.captures[point].frontier);
+    }
     if (s.request->vision && begin < s.request->summary.prompt_tokens && begin < end)
         end = vision_window.limit(member(s), s.request->vision->units, begin,
                                   std::min(end, s.request->summary.prompt_tokens),

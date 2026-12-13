@@ -266,8 +266,10 @@ public:
     [[nodiscard]] runtime::ExecutionMember member(const Sequence&) const;
     [[nodiscard]] StateBindings selectors(const Sequence&) const;
     [[nodiscard]] std::uint32_t pool_count() const noexcept;
+    enum class WindowUse { Execution, PlePrefetch };
     [[nodiscard]] std::uint32_t window_end(const Sequence&, std::uint32_t begin,
-                                           std::uint32_t end) const;
+                                           std::uint32_t end,
+                                           WindowUse use = WindowUse::Execution) const;
     [[nodiscard]] std::uint32_t unit_end(const Sequence&, ExecutionUnitKind, std::uint32_t) const;
     [[nodiscard]] BindingPlan plan_binding(const RequestBasePlan&, runtime::LaneId,
                                            const SourceCandidate&, const ResumeState*,
